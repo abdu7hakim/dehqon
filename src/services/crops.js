@@ -1,42 +1,72 @@
-const CROPS_KEY = 'dehqon_crops'
-const PLANTINGS_KEY = 'dehqon_plantings'
+import { apiRequest } from './api'
 
-export function getCrops() {
-  return JSON.parse(localStorage.getItem(CROPS_KEY) || '[]')
+function normalizeCrop(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    growthDays: row.growth_days,
+    createdAt: row.created_at,
+  }
 }
 
-export function saveCrops(crops) {
-  localStorage.setItem(CROPS_KEY, JSON.stringify(crops))
+function normalizePlanting(row) {
+  return {
+    id: row.id,
+    farmId: row.farm_id,
+    fieldId: row.field_id,
+    cropId: row.crop_id,
+    cropName: row.crop_name || '',
+    cropCategory: row.crop_category || '',
+    areaHa: Number(row.area_ha),
+    plantedDate: row.planted_date,
+    expectedHarvestDate: row.expected_harvest_date,
+    actualHarvestDate: row.actual_harvest_date,
+    yieldKg: row.yield_kg != null ? Number(row.yield_kg) : null,
+    status: row.status,
+  }
 }
 
-export function createCrop(data) {
-  const crops = getCrops()
-  const crop = { id: Date.now() + Math.random(), ...data, createdAt: new Date().toISOString() }
-  saveCrops([...crops, crop])
-  return crop
+export async function getCrops() {
+  const res = await apiRequest('/api/v1/crops')
+  return (res.data || []).map(normalizeCrop)
 }
 
-export function getPlantings() {
-  return JSON.parse(localStorage.getItem(PLANTINGS_KEY) || '[]')
+export async function createCrop(data) {
+  const res = await apiRequest('/api/v1/crops', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: data.name,
+      category: data.category,
+      growthDays: data.growthDays ? Number(data.growthDays) : undefined,
+    }),
+  })
+  return normalizeCrop(res.data)
 }
 
-export function savePlantings(plantings) {
-  localStorage.setItem(PLANTINGS_KEY, JSON.stringify(plantings))
+export async function getPlantings(farmId) {
+  const res = await apiRequest(`/api/v1/crops/plantings/farm/${farmId}`)
+  return (res.data || []).map(normalizePlanting)
 }
 
-export function createPlanting(data) {
-  const plantings = getPlantings()
-  const planting = { id: Date.now() + Math.random(), ...data, status: 'active', createdAt: new Date().toISOString() }
-  savePlantings([...plantings, planting])
-  return planting
+export async function createPlanting(farmId, data) {
+  const res = await apiRequest(`/api/v1/crops/plantings/farm/${farmId}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      cropId: data.cropId,
+      fieldId: data.fieldId || undefined,
+      areaHa: Number(data.areaHa),
+      plantedDate: data.plantedDate,
+      expectedHarvestDate: data.expectedHarvestDate || undefined,
+    }),
+  })
+  return normalizePlanting(res.data)
 }
 
-export function harvestPlanting(id) {
-  const plantings = getPlantings()
-  const p = plantings.find(p => p.id === id)
-  if (!p) return null
-  p.status = 'harvested'
-  p.actualHarvestDate = new Date().toISOString().split('T')[0]
-  savePlantings(plantings)
-  return p
+export async function harvestPlanting(plantingId, yieldKg) {
+  const res = await apiRequest(`/api/v1/crops/plantings/${plantingId}/harvest`, {
+    method: 'PATCH',
+    body: JSON.stringify({ yieldKg: Number(yieldKg) }),
+  })
+  return normalizePlanting(res.data)
 }

@@ -1,13 +1,19 @@
-import { useState, useEffect, useRef } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import L from 'leaflet'
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet'
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
+import { isDriverRole } from '../services/auth'
 import {
-  getTransportRequests, createTransportRequest,
-  getDrivers, getDeliveries, calculateDistance, calculatePrice,
+  assignDelivery,
+  createTransportRequest,
+  getDeliveries,
+  getDrivers,
+  getTransportRequests,
+  registerDriver,
+  subscribeDeliverySocket,
+  updateDeliveryProgress,
 } from '../services/logistics'
 
-/* ─── Fix Leaflet default marker icon ─── */
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png',
@@ -16,467 +22,638 @@ L.Icon.Default.mergeOptions({
 })
 
 const customIcons = {
-  pickup: new L.DivIcon({ html: '<div style="background:#059669;width:1.5rem;height:1.5rem;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg></div>', className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
-  delivery: new L.DivIcon({ html: '<div style="background:#dc2626;width:1.5rem;height:1.5rem;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg></div>', className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
-  driver: new L.DivIcon({ html: '<div style="background:#2563eb;width:1.5rem;height:1.5rem;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12"/></svg></div>', className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
-  live: new L.DivIcon({ html: '<div style="background:#7c3aed;width:1.2rem;height:1.2rem;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 3px rgba(124,58,237,.4);animation:pulse-dot 1.5s infinite"><style>@keyframes pulse-dot{50%{box-shadow:0 0 0 6px rgba(124,58,237,.2)}}</style></div>', className: '', iconSize: [20, 20], iconAnchor: [10, 10] }),
+  pickup: new L.DivIcon({
+    html: '<div style="background:#059669;width:1.4rem;height:1.4rem;border-radius:50%;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"></div>',
+    className: '',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  }),
+  delivery: new L.DivIcon({
+    html: '<div style="background:#dc2626;width:1.4rem;height:1.4rem;border-radius:50%;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"></div>',
+    className: '',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  }),
+  driver: new L.DivIcon({
+    html: '<div style="background:#2563eb;width:1.4rem;height:1.4rem;border-radius:50%;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)"></div>',
+    className: '',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  }),
+  live: new L.DivIcon({
+    html: '<div style="background:#7c3aed;width:1.2rem;height:1.2rem;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 4px rgba(124,58,237,.35)"></div>',
+    className: '',
+    iconSize: [20, 20],
+    iconAnchor: [10, 10],
+  }),
 }
 
 const tabs = [
-  { id: 'requests', label: 'Transport so\'rovlari' },
-  { id: 'drivers', label: 'Haydovchilar' },
   { id: 'deliveries', label: 'Yetkazib berishlar' },
+  { id: 'requests', label: "Transport so'rovlari" },
+  { id: 'drivers', label: 'Haydovchilar' },
 ]
 
-const emptyReq = { pickupAddress: '', deliveryAddress: '', weightKg: '', pickupLat: '', pickupLng: '', deliveryLat: '', deliveryLng: '', description: '' }
+const emptyReq = {
+  cropName: '',
+  pickupAddress: '',
+  deliveryAddress: '',
+  weightKg: '',
+  pickupLat: '41.2995',
+  pickupLng: '69.2401',
+  deliveryLat: '39.6542',
+  deliveryLng: '66.9597',
+  description: '',
+}
 
 function FitBounds({ points }) {
   const map = useMap()
   useEffect(() => {
     if (points.length > 0) {
-      const bounds = L.latLngBounds(points.map(p => L.latLng(p[0], p[1])))
+      const bounds = L.latLngBounds(points.map((p) => L.latLng(p[0], p[1])))
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40] })
     }
   }, [map, points])
   return null
 }
 
-function LiveDriverMarker({ delivery }) {
-  const markerRef = useRef(null)
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const data = JSON.parse(localStorage.getItem('dehqon_deliveries') || '[]')
-      const curr = data.find(d => d.id === delivery.id)
-      if (curr && curr.currentLat && curr.currentLng && markerRef.current) {
-        markerRef.current.setLatLng([curr.currentLat, curr.currentLng])
-      }
-    }, 3000)
-    return () => clearInterval(interval)
-  }, [delivery.id])
-
-  return (
-    <Marker ref={markerRef} position={[delivery.currentLat, delivery.currentLng]} icon={customIcons.live}>
-      <Popup>
-        <div className="text-xs">
-          <p className="font-medium">{delivery.description}</p>
-          <p className="text-gray-500 mt-1">{((delivery.progress || 0) * 100).toFixed(0)}% bajarildi</p>
-        </div>
-      </Popup>
-    </Marker>
-  )
-}
-
-function SimulateAnimation({ delivery, onProgress }) {
-  const animRef = useRef(null)
-
-  useEffect(() => {
-    if (delivery.status !== 'in_transit' || !delivery.pickupLat) return
-
-    const start = { lat: delivery.pickupLat, lng: delivery.pickupLng }
-    const end = { lat: delivery.deliveryLat, lng: delivery.deliveryLng }
-    const totalSteps = 100
-    let step = Math.round((delivery.progress || 0) * totalSteps)
-
-    animRef.current = setInterval(() => {
-      if (step >= totalSteps) {
-        clearInterval(animRef.current)
-        return
-      }
-      step++
-      const t = step / totalSteps
-      const lat = start.lat + (end.lat - start.lat) * t
-      const lng = start.lng + (end.lng - start.lng) * t
-      onProgress(delivery.id, lat, lng, t, t >= 1 ? 'delivered' : null)
-    }, 500)
-
-    return () => clearInterval(animRef.current)
-  }, [delivery.id, delivery.status, delivery.pickupLat, delivery.pickupLng, delivery.deliveryLat, delivery.deliveryLng, delivery.progress, onProgress])
-
-  return null
-}
-
 export default function Logistics({ user }) {
   const [tab, setTab] = useState('deliveries')
-  const [requests, setRequests] = useState(() => getTransportRequests())
-  const [drivers] = useState(() => getDrivers())
-  const [deliveries, setDeliveries] = useState(() => getDeliveries())
+  const [requests, setRequests] = useState([])
+  const [drivers, setDrivers] = useState([])
+  const [deliveries, setDeliveries] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState(emptyReq)
-  const [priceInfo, setPriceInfo] = useState(null)
+  const [selectedDriverForReq, setSelectedDriverForReq] = useState({})
+  const [driverRegForm, setDriverRegForm] = useState({
+    name: `${user.firstName} ${user.lastName}`,
+    phone: user.phone || '+998901234567',
+    vehicleType: 'MAN TGS',
+    vehiclePlate: '',
+    maxWeightKg: '5000',
+  })
 
-  const resetForm = () => { setForm(emptyReq); setShowForm(false); setPriceInfo(null) }
+  const isDriver = isDriverRole(user.role)
+  const myDriverProfile = drivers.find((d) => d.userId === user.id)
 
-  const handleChange = (e) => {
-    const { name, value } = e.target
-    setForm(prev => ({ ...prev, [name]: value }))
-  }
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [reqs, drvs, dels] = await Promise.all([
+        getTransportRequests(),
+        getDrivers(),
+        getDeliveries(),
+      ])
+      setRequests(reqs)
+      setDrivers(drvs)
+      setDeliveries(dels)
+    } catch (err) {
+      setError(err.message || "Logistika ma'lumotlarini yuklab bo'lmadi")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
-  const handleSubmit = (e) => {
+  useEffect(() => {
+    let active = true
+    Promise.all([getTransportRequests(), getDrivers(), getDeliveries()])
+      .then(([reqs, drvs, dels]) => {
+        if (!active) return
+        setRequests(reqs)
+        setDrivers(drvs)
+        setDeliveries(dels)
+      })
+      .catch((err) => {
+        if (active) setError(err.message || "Logistika ma'lumotlarini yuklab bo'lmadi")
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [])
+
+  const activeDeliveryKey = deliveries
+    .filter((d) => d.status === 'assigned' || d.status === 'in_transit')
+    .map((d) => d.id)
+    .sort()
+    .join(',')
+
+  // Subscribe to WebSocket updates for active deliveries
+  useEffect(() => {
+    const activeIds = activeDeliveryKey ? activeDeliveryKey.split(',') : []
+
+    const unsubs = activeIds.map((id) =>
+      subscribeDeliverySocket(id, (msg) => {
+        setDeliveries((prev) =>
+          prev.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  status: msg.status ?? d.status,
+                  progress: msg.progress ?? d.progress,
+                  currentLat: msg.lat ?? d.currentLat,
+                  currentLng: msg.lng ?? d.currentLng,
+                  deliveredAt: msg.deliveredAt ?? d.deliveredAt,
+                }
+              : d,
+          ),
+        )
+      }),
+    )
+
+    return () => {
+      unsubs.forEach((fn) => fn())
+    }
+  }, [activeDeliveryKey])
+
+  const handleSubmitRequest = async (e) => {
     e.preventDefault()
-    const data = {
-      pickupAddress: form.pickupAddress, deliveryAddress: form.deliveryAddress,
-      weightKg: Number(form.weightKg), pickupLat: form.pickupLat ? Number(form.pickupLat) : null,
-      pickupLng: form.pickupLng ? Number(form.pickupLng) : null,
-      deliveryLat: form.deliveryLat ? Number(form.deliveryLat) : null,
-      deliveryLng: form.deliveryLng ? Number(form.deliveryLng) : null,
-      description: form.description, farmerId: user.email,
+    setError('')
+    try {
+      const created = await createTransportRequest({
+        ...form,
+        pickupLat: form.pickupLat ? Number(form.pickupLat) : undefined,
+        pickupLng: form.pickupLng ? Number(form.pickupLng) : undefined,
+        deliveryLat: form.deliveryLat ? Number(form.deliveryLat) : undefined,
+        deliveryLng: form.deliveryLng ? Number(form.deliveryLng) : undefined,
+      })
+      setRequests((prev) => [created, ...prev])
+      setForm(emptyReq)
+      setShowForm(false)
+    } catch (err) {
+      setError(err.message)
     }
-    const req = createTransportRequest(data)
-    setRequests(prev => [req, ...prev])
-    if (data.pickupLat && data.pickupLng && data.deliveryLat && data.deliveryLng) {
-      const dist = calculateDistance(data.pickupLat, data.pickupLng, data.deliveryLat, data.deliveryLng)
-      const price = calculatePrice(dist, data.weightKg)
-      setPriceInfo({ distance: Math.round(dist * 10) / 10, price })
-    }
-    resetForm()
   }
 
-  const handleProgress = (id, lat, lng, progress, status) => {
-    const updates = JSON.parse(localStorage.getItem('dehqon_deliveries') || '[]')
-    const idx = updates.findIndex(d => d.id === id)
-    if (idx === -1) return
-    updates[idx] = { ...updates[idx], currentLat: lat, currentLng: lng, progress, ...(status ? { status } : {}) }
-    localStorage.setItem('dehqon_deliveries', JSON.stringify(updates))
-    setDeliveries([...updates])
+  const handleAssignDriver = async (requestId) => {
+    const driverId = selectedDriverForReq[requestId] || myDriverProfile?.id
+    if (!driverId) {
+      setError('Haydovchini tanlang')
+      return
+    }
+    setError('')
+    try {
+      await assignDelivery({ requestId, driverId })
+      await loadAll()
+      setTab('deliveries')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const handleRegisterDriver = async (e) => {
+    e.preventDefault()
+    setError('')
+    try {
+      await registerDriver(driverRegForm)
+      await loadAll()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const handleAdvanceDelivery = async (d, nextStatus, nextProgress) => {
+    setError('')
+    try {
+      const lat =
+        d.pickupLat && d.deliveryLat
+          ? d.pickupLat + (d.deliveryLat - d.pickupLat) * nextProgress
+          : d.currentLat
+      const lng =
+        d.pickupLng && d.deliveryLng
+          ? d.pickupLng + (d.deliveryLng - d.pickupLng) * nextProgress
+          : d.currentLng
+
+      await updateDeliveryProgress(d.id, {
+        status: nextStatus,
+        progress: nextProgress,
+        lat,
+        lng,
+      })
+      await loadAll()
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   const statusColor = (s) => {
-    const map = { pending: 'bg-yellow-50 text-yellow-600', accepted: 'bg-blue-50 text-blue-600', in_transit: 'bg-purple-50 text-purple-600', delivered: 'bg-emerald-50 text-emerald-600', cancelled: 'bg-red-50 text-red-500' }
+    const map = {
+      pending: 'bg-yellow-50 text-yellow-600',
+      assigned: 'bg-blue-50 text-blue-600',
+      in_transit: 'bg-purple-50 text-purple-600',
+      delivered: 'bg-emerald-50 text-emerald-600',
+      cancelled: 'bg-red-50 text-red-500',
+    }
     return map[s] || 'bg-gray-50 text-gray-500'
   }
   const statusLabel = (s) => {
-    const map = { pending: 'Kutilmoqda', accepted: 'Qabul qilingan', in_transit: 'Yo\'lda', delivered: 'Yetkazilgan', cancelled: 'Bekor qilingan' }
+    const map = {
+      pending: 'Kutilmoqda',
+      assigned: 'Haydovchi tayinlangan',
+      in_transit: "Yo'lda",
+      delivered: 'Yetkazilgan',
+      cancelled: 'Bekor qilingan',
+    }
     return map[s] || s
   }
-  const statusIcon = (s) => {
-    const map = {
-      pending: 'M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z',
-      accepted: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
-      in_transit: 'M13.5 21v-7.5a.75.75 0 01.75-.75h3a.75.75 0 01.75.75V21m-4.5 0H2.36m11.14 0H18m0 0h3.64m-1.39 0V9.349m-16.5 11.65V9.35m0 0a3.001 3.001 0 003.75-.615A2.993 2.993 0 009.75 9.75c.896 0 1.7-.393 2.25-1.016a2.993 2.993 0 002.25 1.016c.896 0 1.7-.393 2.25-1.016a3.001 3.001 0 003.75.614m-16.5 0a3.004 3.004 0 01-.621-4.72L4.318 3.44A1.5 1.5 0 015.378 3h13.243a1.5 1.5 0 011.06.44l1.19 1.189a3 3 0 01-.621 4.72m-13.5 8.65h3.75a.75.75 0 00.75-.75V13.5a.75.75 0 00-.75-.75H6.75a.75.75 0 00-.75.75v3.75c0 .415.336.75.75.75z',
-      delivered: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
-    }
-    return map[s] || 'M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z'
-  }
 
-  const inTransit = deliveries.filter(d => d.status === 'in_transit')
-  const activeDeliveries = deliveries.filter(d => d.status === 'in_transit' || d.status === 'pending' || d.status === 'accepted')
+  const inTransit = deliveries.filter((d) => d.status === 'in_transit' || d.status === 'assigned')
+  const availableDrivers = drivers.filter((d) => d.isAvailable)
 
   return (
     <div className="max-w-6xl mx-auto">
-      <div className="mb-8">
+      <div className="mb-6">
         <h1 className="text-2xl font-semibold text-gray-900">Logistika</h1>
-        <p className="text-sm text-gray-500 mt-1">Mahsulotlarni tashish va yetkazib berish</p>
+        <p className="text-sm text-gray-500 mt-1">Mahsulotlarni tashish va real-time WebSocket kuzatuv</p>
       </div>
 
-      {/* Summary cards */}
+      {error && (
+        <div className="mb-5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* Driver self-registration card if driver user has no vehicle profile yet */}
+      {isDriver && !loading && !myDriverProfile && (
+        <form onSubmit={handleRegisterDriver} className="bg-blue-50 border border-blue-200 rounded-2xl p-5 mb-6">
+          <h3 className="text-sm font-semibold text-blue-900 mb-3">Haydovchi profilini faollashtirish</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              value={driverRegForm.vehicleType}
+              onChange={(e) => setDriverRegForm((p) => ({ ...p, vehicleType: e.target.value }))}
+              placeholder="Transport turi (MAN TGS)"
+              className="px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs"
+              required
+            />
+            <input
+              type="text"
+              value={driverRegForm.vehiclePlate}
+              onChange={(e) => setDriverRegForm((p) => ({ ...p, vehiclePlate: e.target.value }))}
+              placeholder="Davlat raqami (01 A 123 BB)"
+              className="px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs"
+              required
+            />
+            <input
+              type="number"
+              value={driverRegForm.maxWeightKg}
+              onChange={(e) => setDriverRegForm((p) => ({ ...p, maxWeightKg: e.target.value }))}
+              placeholder="Yuk sig'imi (kg)"
+              className="px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs"
+              required
+            />
+            <button type="submit" className="px-4 py-2 bg-blue-600 text-white text-xs font-medium rounded-xl">
+              Profilni saqlash
+            </button>
+          </div>
+        </form>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
         {[
-          { label: 'Faol yetkazishlar', value: inTransit.length, icon: 'M13.5 21v-7.5a.75.75 0 01.75-.75h3a.75.75 0 01.75.75V21m-4.5 0H2.36m11.14 0H18m0 0h3.64m-1.39 0V9.349m-16.5 11.65V9.35m0 0a3.001 3.001 0 003.75-.615A2.993 2.993 0 009.75 9.75c.896 0 1.7-.393 2.25-1.016a2.993 2.993 0 002.25 1.016c.896 0 1.7-.393 2.25-1.016a3.001 3.001 0 003.75.614m-16.5 0a3.004 3.004 0 01-.621-4.72L4.318 3.44A1.5 1.5 0 015.378 3h13.243a1.5 1.5 0 011.06.44l1.19 1.189a3 3 0 01-.621 4.72m-13.5 8.65h3.75a.75.75 0 00.75-.75V13.5a.75.75 0 00-.75-.75H6.75a.75.75 0 00-.75.75v3.75c0 .415.336.75.75.75z', color: 'text-purple-600', bg: 'bg-purple-50' },
-          { label: 'Haydovchilar', value: drivers.filter(d => d.isAvailable).length + '/' + drivers.length, icon: 'M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12', color: 'text-blue-600', bg: 'bg-blue-50' },
-          { label: 'Jami so\'rovlar', value: requests.length, icon: 'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z', color: 'text-amber-600', bg: 'bg-amber-50' },
-          { label: 'Yetkazilgan', value: deliveries.filter(d => d.status === 'delivered').length, icon: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z', color: 'text-emerald-600', bg: 'bg-emerald-50' },
-        ].map(s => (
-          <div key={s.label} className={`${s.bg} rounded-2xl p-4 flex items-center gap-3`}>
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${s.bg}`}>
-              <svg className={`w-5 h-5 ${s.color}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d={s.icon} />
-              </svg>
-            </div>
-            <div>
-              <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
-              <p className="text-xs text-gray-500">{s.label}</p>
-            </div>
+          { label: 'Faol yetkazishlar', value: inTransit.length, color: 'text-purple-600', bg: 'bg-purple-50' },
+          { label: "Bo'sh haydovchilar", value: `${availableDrivers.length}/${drivers.length}`, color: 'text-blue-600', bg: 'bg-blue-50' },
+          { label: "Jami so'rovlar", value: requests.length, color: 'text-amber-600', bg: 'bg-amber-50' },
+          { label: 'Yetkazilgan', value: deliveries.filter((d) => d.status === 'delivered').length, color: 'text-emerald-600', bg: 'bg-emerald-50' },
+        ].map((s) => (
+          <div key={s.label} className={`${s.bg} rounded-2xl p-4`}>
+            <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
+            <p className="text-xs text-gray-500">{s.label}</p>
           </div>
         ))}
       </div>
 
       <div className="flex gap-1 bg-gray-100 rounded-xl p-1 mb-6 w-fit">
-        {tabs.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
             className={`px-4 py-2 text-sm font-medium rounded-lg transition-all ${
               tab === t.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
             }`}
-          >{t.label}</button>
+          >
+            {t.label}
+          </button>
         ))}
       </div>
 
-      {/* ───── TRANSPORT SO'ROVLARI ───── */}
       {tab === 'requests' && (
         <div>
           <div className="flex items-center justify-between mb-4">
             <p className="text-sm text-gray-500">{requests.length} ta so'rov</p>
-            <button onClick={() => setShowForm(!showForm)}
-              className="flex items-center gap-1.5 px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium rounded-xl transition-all"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-              </svg>
-              {showForm ? 'Bekor qilish' : 'Yangi so\'rov'}
-            </button>
+            {!isDriver && (
+              <button
+                onClick={() => setShowForm(!showForm)}
+                className="px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium rounded-xl"
+              >
+                {showForm ? 'Bekor qilish' : "+ Yangi so'rov"}
+              </button>
+            )}
           </div>
 
           {showForm && (
-            <form onSubmit={handleSubmit} className="bg-white border border-gray-100 rounded-2xl p-6 mb-6 shadow-sm">
+            <form onSubmit={handleSubmitRequest} className="bg-white border border-gray-100 rounded-2xl p-6 mb-6 shadow-sm">
               <h3 className="text-base font-semibold text-gray-900 mb-4">Yangi transport so'rovi</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Qayerdan</label>
-                  <input type="text" name="pickupAddress" value={form.pickupAddress} onChange={handleChange}
-                    placeholder="Toshkent, Chilonzor" className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" required />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Qayerga</label>
-                  <input type="text" name="deliveryAddress" value={form.deliveryAddress} onChange={handleChange}
-                    placeholder="Samarqand, Registon" className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" required />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Yuk og'irligi (kg)</label>
-                  <input type="number" name="weightKg" value={form.weightKg} onChange={handleChange}
-                    placeholder="500" className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" required />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Tavsif</label>
-                  <input type="text" name="description" value={form.description} onChange={handleChange}
-                    placeholder="Olma, 500 kg" className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+                <input
+                  type="text"
+                  value={form.cropName}
+                  onChange={(e) => setForm((p) => ({ ...p, cropName: e.target.value }))}
+                  placeholder="Mahsulot (Olma)"
+                  className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none"
+                  required
+                />
+                <input
+                  type="text"
+                  value={form.pickupAddress}
+                  onChange={(e) => setForm((p) => ({ ...p, pickupAddress: e.target.value }))}
+                  placeholder="Qayerdan (Toshkent)"
+                  className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none"
+                  required
+                />
+                <input
+                  type="text"
+                  value={form.deliveryAddress}
+                  onChange={(e) => setForm((p) => ({ ...p, deliveryAddress: e.target.value }))}
+                  placeholder="Qayerga (Samarqand)"
+                  className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none"
+                  required
+                />
+                <input
+                  type="number"
+                  value={form.weightKg}
+                  onChange={(e) => setForm((p) => ({ ...p, weightKg: e.target.value }))}
+                  placeholder="Og'irligi (kg)"
+                  className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm outline-none"
+                  required
+                />
               </div>
               <details className="mb-4">
-                <summary className="text-xs text-gray-500 cursor-pointer hover:text-gray-700">Koordinatalar (ixtiyoriy)</summary>
+                <summary className="text-xs text-gray-500 cursor-pointer">Koordinatalar (narx/masofa hisobi uchun)</summary>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
-                  <div><label className="block text-xs text-gray-500 mb-1">Pickup Lat</label><input type="number" step="any" name="pickupLat" value={form.pickupLat} onChange={handleChange} className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" /></div>
-                  <div><label className="block text-xs text-gray-500 mb-1">Pickup Lng</label><input type="number" step="any" name="pickupLng" value={form.pickupLng} onChange={handleChange} className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" /></div>
-                  <div><label className="block text-xs text-gray-500 mb-1">Delivery Lat</label><input type="number" step="any" name="deliveryLat" value={form.deliveryLat} onChange={handleChange} className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" /></div>
-                  <div><label className="block text-xs text-gray-500 mb-1">Delivery Lng</label><input type="number" step="any" name="deliveryLng" value={form.deliveryLng} onChange={handleChange} className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm outline-none focus:border-gray-400" /></div>
+                  <input type="number" step="any" value={form.pickupLat} onChange={(e) => setForm((p) => ({ ...p, pickupLat: e.target.value }))} placeholder="Pickup Lat" className="px-3 py-2 border border-gray-200 rounded-xl text-xs" />
+                  <input type="number" step="any" value={form.pickupLng} onChange={(e) => setForm((p) => ({ ...p, pickupLng: e.target.value }))} placeholder="Pickup Lng" className="px-3 py-2 border border-gray-200 rounded-xl text-xs" />
+                  <input type="number" step="any" value={form.deliveryLat} onChange={(e) => setForm((p) => ({ ...p, deliveryLat: e.target.value }))} placeholder="Delivery Lat" className="px-3 py-2 border border-gray-200 rounded-xl text-xs" />
+                  <input type="number" step="any" value={form.deliveryLng} onChange={(e) => setForm((p) => ({ ...p, deliveryLng: e.target.value }))} placeholder="Delivery Lng" className="px-3 py-2 border border-gray-200 rounded-xl text-xs" />
                 </div>
               </details>
-              <button type="submit" className="px-5 py-2.5 bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium rounded-xl transition-all">So'rov yuborish</button>
+              <button type="submit" className="px-5 py-2.5 bg-gray-900 text-white text-sm font-medium rounded-xl">
+                So'rov yuborish
+              </button>
             </form>
           )}
 
-          {priceInfo && (
-            <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-4 mb-6 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-emerald-600 mb-0.5">Hisoblangan narx</p>
-                <p className="text-lg font-bold text-emerald-800">{priceInfo.price.toLocaleString()} so'm</p>
-              </div>
-              <div className="text-right">
-                <p className="text-xs text-emerald-600 mb-0.5">Masofa</p>
-                <p className="text-sm font-semibold text-emerald-800">{priceInfo.distance} km</p>
-              </div>
-            </div>
-          )}
-
-          {/* Requests list + Map */}
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
             <div className="lg:col-span-3 space-y-3 max-h-[600px] overflow-y-auto pr-1">
               {requests.length === 0 ? (
-                <div className="text-center py-16 text-gray-400">
-                  <svg className="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
-                  </svg>
-                  <p className="text-sm font-medium text-gray-900">Hali so'rov yo'q</p>
+                <div className="bg-white border border-gray-100 rounded-2xl p-12 text-center text-gray-400 text-sm">
+                  Hali so'rov yo'q
                 </div>
               ) : (
-                requests.map(r => (
+                requests.map((r) => (
                   <div key={r.id} className="bg-white border border-gray-100 rounded-2xl p-5">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${r.pickupLat ? 'bg-gray-50' : 'bg-gray-50'}`}>
-                          <svg className="w-5 h-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
-                          </svg>
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium text-gray-900">{r.pickupAddress} → {r.deliveryAddress}</p>
-                          <p className="text-xs text-gray-400 mt-0.5">{r.weightKg} kg {r.description ? `• ${r.description}` : ''}</p>
-                        </div>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <div>
+                        <p className="text-sm font-medium text-gray-900">
+                          {r.pickupAddress} → {r.deliveryAddress}
+                        </p>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          {r.cropName} • {r.weightKg} kg
+                          {r.distanceKm ? ` • ${r.distanceKm} km` : ''}
+                          {r.estimatedPrice ? ` • ~${Number(r.estimatedPrice).toLocaleString()} so'm` : ''}
+                        </p>
                       </div>
-                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${statusColor(r.status)}`}>{statusLabel(r.status)}</span>
+                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${statusColor(r.status)}`}>
+                        {statusLabel(r.status)}
+                      </span>
                     </div>
-                    <p className="text-[11px] text-gray-400">{new Date(r.createdAt).toLocaleString('uz-UZ')}</p>
+
+                    {r.status === 'pending' && (availableDrivers.length > 0 || myDriverProfile) && (
+                      <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-gray-50">
+                        {!isDriver && (
+                          <select
+                            value={selectedDriverForReq[r.id] || ''}
+                            onChange={(e) =>
+                              setSelectedDriverForReq((prev) => ({ ...prev, [r.id]: e.target.value }))
+                            }
+                            className="flex-1 min-w-[180px] px-3 py-1.5 border border-gray-200 rounded-lg text-xs"
+                          >
+                            <option value="">Haydovchi tanlang</option>
+                            {availableDrivers
+                              .filter((d) => d.maxWeightKg >= r.weightKg)
+                              .map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.name} ({d.vehicleType}, max {d.maxWeightKg} kg)
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleAssignDriver(r.id)}
+                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg"
+                        >
+                          {isDriver ? 'Buyurtmani qabul qilish' : 'Haydovchi biriktirish'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))
               )}
             </div>
 
-            <div className="lg:col-span-2 bg-gray-50 rounded-2xl overflow-hidden h-[400px] lg:h-[600px]">
+            <div className="lg:col-span-2 bg-gray-50 rounded-2xl overflow-hidden h-[400px] lg:h-[550px]">
               <MapContainer center={[41.3, 69.2]} zoom={5} className="w-full h-full" zoomControl={false}>
                 <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-                {requests.filter(r => r.pickupLat && r.deliveryLat).slice(0, 20).map(r => (
-                  <div key={r.id}>
-                    <Marker position={[r.pickupLat, r.pickupLng]} icon={customIcons.pickup}>
-                      <Popup>{r.pickupAddress}</Popup>
-                    </Marker>
-                    <Marker position={[r.deliveryLat, r.deliveryLng]} icon={customIcons.delivery}>
-                      <Popup>{r.deliveryAddress}</Popup>
-                    </Marker>
-                    <Polyline positions={[[r.pickupLat, r.pickupLng], [r.deliveryLat, r.deliveryLng]]} color="#059669" weight={1.5} dashArray="6 4" opacity={0.5} />
-                  </div>
-                ))}
-                <FitBounds points={requests.filter(r => r.pickupLat && r.deliveryLat).flatMap(r => [[r.pickupLat, r.pickupLng], [r.deliveryLat, r.deliveryLng]])} />
+                {requests
+                  .filter((r) => r.pickupLat && r.deliveryLat)
+                  .slice(0, 20)
+                  .map((r) => (
+                    <Fragment key={r.id}>
+                      <Marker position={[r.pickupLat, r.pickupLng]} icon={customIcons.pickup}>
+                        <Popup>{r.pickupAddress}</Popup>
+                      </Marker>
+                      <Marker position={[r.deliveryLat, r.deliveryLng]} icon={customIcons.delivery}>
+                        <Popup>{r.deliveryAddress}</Popup>
+                      </Marker>
+                      <Polyline
+                        positions={[[r.pickupLat, r.pickupLng], [r.deliveryLat, r.deliveryLng]]}
+                        color="#059669"
+                        weight={1.5}
+                        dashArray="6 4"
+                        opacity={0.5}
+                      />
+                    </Fragment>
+                  ))}
+                <FitBounds
+                  points={requests
+                    .filter((r) => r.pickupLat && r.deliveryLat)
+                    .flatMap((r) => [[r.pickupLat, r.pickupLng], [r.deliveryLat, r.deliveryLng]])}
+                />
               </MapContainer>
             </div>
           </div>
         </div>
       )}
 
-      {/* ───── HAYDOVCHILAR ───── */}
       {tab === 'drivers' && (
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
           <div className="lg:col-span-3 space-y-3">
-            <p className="text-sm text-gray-500 mb-4">{drivers.filter(d => d.isAvailable).length}/{drivers.length} haydovchi bo'sh</p>
             {drivers.length === 0 ? (
-              <div className="text-center py-16 text-gray-400">
-                <p className="text-sm font-medium text-gray-900">Hali haydovchi yo'q</p>
-                <p className="text-xs mt-1">Haydovchilar admin tomonidan qo'shiladi</p>
+              <div className="bg-white border border-gray-100 rounded-2xl p-12 text-center text-gray-400 text-sm">
+                Hali haydovchi yo'q
               </div>
             ) : (
-              <div className="space-y-3">
-                {drivers.map(d => (
-                  <div key={d.id} className="bg-white border border-gray-100 rounded-2xl p-5">
-                    <div className="flex items-center gap-3 mb-3">
-                      <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${d.isAvailable ? 'bg-emerald-600' : 'bg-gray-400'}`}>
-                        {d.name[0]}
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-center justify-between">
-                          <p className="text-sm font-medium text-gray-900">{d.name}</p>
-                          <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${d.isAvailable ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-400'}`}>
-                            {d.isAvailable ? "Bo'sh" : 'Band'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-gray-400">{d.vehicleType} • {d.vehiclePlate}</p>
-                      </div>
+              drivers.map((d) => (
+                <div key={d.id} className="bg-white border border-gray-100 rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">{d.name}</p>
+                      <p className="text-xs text-gray-400">{d.vehicleType} • {d.vehiclePlate}</p>
                     </div>
-                    <div className="flex items-center gap-4 text-xs text-gray-500">
-                      <span>📦 Max {d.maxWeightKg} kg</span>
-                      {d.phone && <span>📞 {d.phone}</span>}
-                    </div>
+                    <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${d.isAvailable ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-500'}`}>
+                      {d.isAvailable ? "Bo'sh" : 'Band'}
+                    </span>
                   </div>
-                ))}
-              </div>
+                  <div className="flex gap-4 text-xs text-gray-500">
+                    <span>📦 Max {d.maxWeightKg} kg</span>
+                    <span>📞 {d.phone}</span>
+                  </div>
+                </div>
+              ))
             )}
           </div>
-
-          <div className="lg:col-span-2 bg-gray-50 rounded-2xl overflow-hidden h-[500px]">
-            <MapContainer center={[41.3, 69.2]} zoom={7} className="w-full h-full" zoomControl={false}>
+          <div className="lg:col-span-2 bg-gray-50 rounded-2xl overflow-hidden h-[450px]">
+            <MapContainer center={[41.3, 69.2]} zoom={6} className="w-full h-full" zoomControl={false}>
               <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              {drivers.map(d => (
+              {drivers.map((d) => (
                 <Marker key={d.id} position={[d.lat, d.lng]} icon={customIcons.driver}>
                   <Popup>
                     <div className="text-xs">
                       <p className="font-medium">{d.name}</p>
-                      <p className="text-gray-500">{d.vehicleType} • {d.vehiclePlate}</p>
-                      <p className={`mt-1 font-medium ${d.isAvailable ? 'text-emerald-600' : 'text-gray-400'}`}>{d.isAvailable ? "Bo'sh" : 'Band'}</p>
+                      <p>{d.vehicleType} • {d.vehiclePlate}</p>
                     </div>
                   </Popup>
                 </Marker>
               ))}
-              <FitBounds points={drivers.map(d => [d.lat, d.lng])} />
+              <FitBounds points={drivers.map((d) => [d.lat, d.lng])} />
             </MapContainer>
           </div>
         </div>
       )}
 
-      {/* ───── YETKAZIB BERISHLAR ───── */}
       {tab === 'deliveries' && (
         <div>
-          <p className="text-sm text-gray-500 mb-4">{activeDeliveries.length} ta faol, {deliveries.filter(d => d.status === 'delivered').length} ta yetkazilgan</p>
-
-          {/* Live tracking map */}
-          {inTransit.length > 0 && (
-            <div className="bg-gray-50 rounded-2xl overflow-hidden h-[400px] mb-6">
+          {inTransit.some((d) => d.pickupLat && d.deliveryLat) && (
+            <div className="bg-gray-50 rounded-2xl overflow-hidden h-[380px] mb-6">
               <MapContainer center={[40.5, 68]} zoom={6} className="w-full h-full" zoomControl={false}>
                 <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-                {inTransit.map(d => (
-                  <div key={d.id}>
-                    <Marker position={[d.pickupLat, d.pickupLng]} icon={customIcons.pickup}>
-                      <Popup>{d.pickupAddress}</Popup>
-                    </Marker>
-                    <Marker position={[d.deliveryLat, d.deliveryLng]} icon={customIcons.delivery}>
-                      <Popup>{d.deliveryAddress}</Popup>
-                    </Marker>
-                    <Polyline positions={[[d.pickupLat, d.pickupLng], [d.deliveryLat, d.deliveryLng]]} color="#059669" weight={2} dashArray="8 6" opacity={0.6} />
-                    <Polyline positions={[[d.pickupLat, d.pickupLng], [d.currentLat, d.currentLng]]} color="#7c3aed" weight={3} opacity={0.8} />
-                    <LiveDriverMarker delivery={d} />
-                    <SimulateAnimation delivery={d} onProgress={handleProgress} />
-                  </div>
-                ))}
-                <FitBounds points={inTransit.flatMap(d => [[d.pickupLat, d.pickupLng], [d.deliveryLat, d.deliveryLng], [d.currentLat, d.currentLng]])} />
+                {inTransit
+                  .filter((d) => d.pickupLat && d.deliveryLat)
+                  .map((d) => (
+                    <Fragment key={d.id}>
+                      <Marker position={[d.pickupLat, d.pickupLng]} icon={customIcons.pickup}>
+                        <Popup>{d.pickupAddress}</Popup>
+                      </Marker>
+                      <Marker position={[d.deliveryLat, d.deliveryLng]} icon={customIcons.delivery}>
+                        <Popup>{d.deliveryAddress}</Popup>
+                      </Marker>
+                      <Polyline
+                        positions={[[d.pickupLat, d.pickupLng], [d.deliveryLat, d.deliveryLng]]}
+                        color="#059669"
+                        weight={2}
+                        dashArray="8 6"
+                      />
+                      <Marker position={[d.currentLat, d.currentLng]} icon={customIcons.live}>
+                        <Popup>
+                          <div className="text-xs">
+                            <p className="font-medium">{d.cropName}</p>
+                            <p>{Math.round(d.progress * 100)}% bajarildi</p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    </Fragment>
+                  ))}
+                <FitBounds
+                  points={inTransit
+                    .filter((d) => d.pickupLat && d.deliveryLat)
+                    .flatMap((d) => [
+                      [d.pickupLat, d.pickupLng],
+                      [d.deliveryLat, d.deliveryLng],
+                      [d.currentLat, d.currentLng],
+                    ])}
+                />
               </MapContainer>
             </div>
           )}
 
-          {/* Delivery list */}
           <div className="space-y-3">
             {deliveries.length === 0 ? (
-              <div className="text-center py-16 text-gray-400">
-                <p className="text-sm font-medium text-gray-900">Hali yetkazib berishlar yo'q</p>
+              <div className="bg-white border border-gray-100 rounded-2xl p-12 text-center text-gray-400 text-sm">
+                Hali yetkazib berishlar yo'q
               </div>
             ) : (
-              deliveries.map(d => {
-                const driver = drivers.find(drv => drv.id === d.driverId)
+              deliveries.map((d) => {
                 const pct = Math.round((d.progress || 0) * 100)
+                const canUpdate = (isDriver && myDriverProfile?.id === d.driverId) || user.role === 'admin'
                 return (
                   <div key={d.id} className="bg-white border border-gray-100 rounded-2xl p-5">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                          d.status === 'delivered' ? 'bg-emerald-50' : d.status === 'in_transit' ? 'bg-purple-50' : 'bg-gray-50'
-                        }`}>
-                          <svg className={`w-5 h-5 ${
-                            d.status === 'delivered' ? 'text-emerald-600' : d.status === 'in_transit' ? 'text-purple-600' : 'text-gray-400'
-                          }`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d={statusIcon(d.status)} />
-                          </svg>
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <p className="text-sm font-medium text-gray-900">{d.pickupAddress} → {d.deliveryAddress}</p>
-                            <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${statusColor(d.status)}`}>{statusLabel(d.status)}</span>
-                          </div>
-                          <p className="text-xs text-gray-400 mt-0.5">{d.weightKg} kg {d.description ? `• ${d.description}` : ''}</p>
-                          {driver && <p className="text-xs text-gray-400 mt-0.5">🚚 {driver.name} • {driver.vehiclePlate}</p>}
-                        </div>
+                    <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                      <div>
+                        <p className="text-sm font-medium text-gray-900">
+                          {d.pickupAddress} → {d.deliveryAddress}
+                        </p>
+                        <p className="text-xs text-gray-400 mt-0.5">
+                          {d.cropName} • {d.weightKg} kg • 🚚 {d.driverName} ({d.vehiclePlate})
+                        </p>
+                      </div>
+                      <span className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full ${statusColor(d.status)}`}>
+                        {statusLabel(d.status)}
+                      </span>
+                    </div>
+
+                    <div className="mt-3">
+                      <div className="flex justify-between text-xs text-gray-500 mb-1">
+                        <span>{d.pickupAddress}</span>
+                        <span className="font-semibold text-purple-600">{pct}%</span>
+                        <span>{d.deliveryAddress}</span>
+                      </div>
+                      <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-emerald-500 to-purple-600 rounded-full transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
                       </div>
                     </div>
 
-                    {/* Progress bar */}
-                    {d.status === 'in_transit' && (
-                      <div className="mt-2">
-                        <div className="flex items-center justify-between text-xs text-gray-500 mb-1">
-                          <span>{d.pickupAddress}</span>
-                          <span className="font-medium text-purple-600">{pct}%</span>
-                          <span>{d.deliveryAddress}</span>
-                        </div>
-                        <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
-                          <div className="h-full bg-gradient-to-r from-emerald-500 via-purple-500 to-purple-600 rounded-full transition-all duration-500" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="flex justify-between text-[11px] text-gray-400 mt-1">
-                          <span>{new Date(d.createdAt).toLocaleString('uz-UZ')}</span>
-                          {d.startedAt && <span>Boshlangan: {new Date(d.startedAt).toLocaleString('uz-UZ')}</span>}
-                          {d.deliveredAt && <span>Yetkazilgan: {new Date(d.deliveredAt).toLocaleString('uz-UZ')}</span>}
-                        </div>
-                      </div>
-                    )}
-
-                    {d.status === 'delivered' && (
-                      <div className="flex items-center gap-2 mt-2 text-xs text-emerald-600">
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        <span className="font-medium">Yetkazib berildi</span>
-                        {d.deliveredAt && <span className="text-gray-400">{new Date(d.deliveredAt).toLocaleString('uz-UZ')}</span>}
-                      </div>
-                    )}
-
-                    {d.status === 'pending' && (
-                      <div className="flex items-center gap-2 mt-2 text-xs text-amber-600">
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        <span>Haydovchi tayinlanmoqda...</span>
+                    {canUpdate && d.status !== 'delivered' && d.status !== 'cancelled' && (
+                      <div className="flex gap-2 mt-3 pt-3 border-t border-gray-50">
+                        {d.status === 'assigned' && (
+                          <button
+                            onClick={() => handleAdvanceDelivery(d, 'in_transit', 0.25)}
+                            className="px-3 py-1.5 bg-purple-600 text-white text-xs font-medium rounded-lg"
+                          >
+                            Yo'lga chiqdim (25%)
+                          </button>
+                        )}
+                        {d.status === 'in_transit' && d.progress < 0.75 && (
+                          <button
+                            onClick={() => handleAdvanceDelivery(d, 'in_transit', 0.75)}
+                            className="px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-lg"
+                          >
+                            Yarim yo'l (75%)
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleAdvanceDelivery(d, 'delivered', 1)}
+                          className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-medium rounded-lg"
+                        >
+                          Yetkazildi (100%)
+                        </button>
                       </div>
                     )}
                   </div>

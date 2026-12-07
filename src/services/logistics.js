@@ -1,132 +1,156 @@
-const REQUESTS_KEY = 'dehqon_transport_requests'
-const DRIVERS_KEY = 'dehqon_drivers'
-const DELIVERIES_KEY = 'dehqon_deliveries'
+import { apiRequest, buildWsUrl } from './api'
 
-/* ─── Seeded mock data ─── */
-const SEEDED_KEY = 'dehqon_logistics_seeded'
-
-function seed() {
-  if (localStorage.getItem(SEEDED_KEY)) return
-
-  const drivers = [
-    { id: 'drv-1', name: 'Akmal Karimov', vehicleType: 'ZIL-130', vehiclePlate: '01 A 123 BB', maxWeightKg: 5000, isAvailable: true, lat: 41.3112, lng: 69.2797, phone: '+998 90 123 45 67' },
-    { id: 'drv-2', name: 'Botir Rahimov', vehicleType: 'MAN TGS', vehiclePlate: '01 B 456 CC', maxWeightKg: 12000, isAvailable: true, lat: 41.2628, lng: 69.2157, phone: '+998 91 234 56 78' },
-    { id: 'drv-3', name: 'Jasur Toshmatov', vehicleType: 'GAZ-3302', vehiclePlate: '01 C 789 DD', maxWeightKg: 1500, isAvailable: false, lat: 41.3301, lng: 69.3022, phone: '+998 93 345 67 89' },
-    { id: 'drv-4', name: 'Shavkat Ergashev', vehicleType: 'HOWO 6x4', vehiclePlate: '01 D 012 EE', maxWeightKg: 25000, isAvailable: true, lat: 41.2785, lng: 69.1926, phone: '+998 94 456 78 90' },
-  ]
-  localStorage.setItem(DRIVERS_KEY, JSON.stringify(drivers))
-
-  const deliveries = [
-    {
-      id: 'del-1', driverId: 'drv-3', requestId: 'req-1',
-      pickupAddress: 'Toshkent, Chilonzor', deliveryAddress: 'Samarqand, Registon',
-      pickupLat: 41.2995, pickupLng: 69.2401, deliveryLat: 39.6542, deliveryLng: 66.9597,
-      status: 'in_transit',
-      currentLat: 40.420, currentLng: 67.830,
-      progress: 0.55, weightKg: 800, description: 'Olma 800 kg',
-      createdAt: new Date(Date.now() - 86400000).toISOString(),
-      startedAt: new Date(Date.now() - 43200000).toISOString(),
-    },
-    {
-      id: 'del-2', driverId: 'drv-1', requestId: 'req-2',
-      pickupAddress: 'Andijon, Bozor', deliveryAddress: 'Toshkent, Oloy bozori',
-      pickupLat: 40.7821, pickupLng: 72.3442, deliveryLat: 41.3225, deliveryLng: 69.2727,
-      status: 'delivered',
-      currentLat: 41.3225, currentLng: 69.2727,
-      progress: 1, weightKg: 2000, description: 'Kartoshka 2 tonna',
-      createdAt: new Date(Date.now() - 172800000).toISOString(),
-      startedAt: new Date(Date.now() - 129600000).toISOString(),
-      deliveredAt: new Date(Date.now() - 86400000).toISOString(),
-    },
-    {
-      id: 'del-3', driverId: 'drv-4', requestId: 'req-3',
-      pickupAddress: 'Buxoro, Bog\'', deliveryAddress: 'Farg\'ona, Bozor',
-      pickupLat: 39.7747, pickupLng: 64.4286, deliveryLat: 40.3864, deliveryLng: 71.7864,
-      status: 'pending',
-      currentLat: 39.7747, currentLng: 64.4286,
-      progress: 0, weightKg: 3000, description: 'Uzum 3 tonna',
-      createdAt: new Date(Date.now() - 3600000).toISOString(),
-    },
-  ]
-  localStorage.setItem(DELIVERIES_KEY, JSON.stringify(deliveries))
-
-  const requests = [
-    {
-      id: 'req-1', pickupAddress: 'Toshkent, Chilonzor', deliveryAddress: 'Samarqand, Registon',
-      pickupLat: 41.2995, pickupLng: 69.2401, deliveryLat: 39.6542, deliveryLng: 66.9597,
-      weightKg: 800, description: 'Olma 800 kg', farmerId: 'fermer@mail.com',
-      status: 'in_transit', createdAt: new Date(Date.now() - 86400000).toISOString(), driverId: 'drv-3',
-    },
-    {
-      id: 'req-2', pickupAddress: 'Andijon, Bozor', deliveryAddress: 'Toshkent, Oloy bozori',
-      pickupLat: 40.7821, pickupLng: 72.3442, deliveryLat: 41.3225, deliveryLng: 69.2727,
-      weightKg: 2000, description: 'Kartoshka 2 tonna', farmerId: 'fermer@mail.com',
-      status: 'delivered', createdAt: new Date(Date.now() - 172800000).toISOString(), driverId: 'drv-1',
-    },
-    {
-      id: 'req-3', pickupAddress: 'Buxoro, Bog\'', deliveryAddress: 'Farg\'ona, Bozor',
-      pickupLat: 39.7747, pickupLng: 64.4286, deliveryLat: 40.3864, deliveryLng: 71.7864,
-      weightKg: 3000, description: 'Uzum 3 tonna', farmerId: 'fermer@mail.com',
-      status: 'pending', createdAt: new Date(Date.now() - 3600000).toISOString(),
-    },
-  ]
-  localStorage.setItem(REQUESTS_KEY, JSON.stringify(requests))
-
-  localStorage.setItem(SEEDED_KEY, '1')
+function normalizeRequest(row) {
+  return {
+    id: row.id,
+    requesterId: row.requester_id,
+    cropName: row.crop_name,
+    weightKg: Number(row.weight_kg),
+    pickupAddress: row.pickup_address,
+    deliveryAddress: row.delivery_address,
+    pickupLat: row.pickup_lat,
+    pickupLng: row.pickup_lng,
+    deliveryLat: row.delivery_lat,
+    deliveryLng: row.delivery_lng,
+    distanceKm: row.distance_km,
+    estimatedPrice: row.estimated_price,
+    description: row.description || '',
+    status: row.status,
+    createdAt: row.created_at,
+  }
 }
 
-seed()
-
-/* ─── CRUD ─── */
-
-export function getTransportRequests() {
-  return JSON.parse(localStorage.getItem(REQUESTS_KEY) || '[]')
+function normalizeDriver(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    phone: row.phone,
+    vehicleType: row.vehicle_type,
+    vehiclePlate: row.vehicle_plate,
+    maxWeightKg: Number(row.max_weight_kg),
+    isAvailable: Boolean(row.is_available),
+    lat: row.current_lat ?? 41.3112,
+    lng: row.current_lng ?? 69.2797,
+  }
 }
 
-export function createTransportRequest(data) {
-  const requests = getTransportRequests()
-  const req = { id: Date.now() + Math.random(), ...data, status: 'pending', createdAt: new Date().toISOString() }
-  localStorage.setItem(REQUESTS_KEY, JSON.stringify([...requests, req]))
-  return req
+function normalizeDelivery(row) {
+  return {
+    id: row.id,
+    requestId: row.request_id,
+    driverId: row.driver_id,
+    driverName: row.driver_name || '',
+    vehiclePlate: row.vehicle_plate || '',
+    status: row.status,
+    currentLat: row.current_lat ?? row.pickup_lat ?? 41.3,
+    currentLng: row.current_lng ?? row.pickup_lng ?? 69.2,
+    progress: Number(row.progress ?? 0),
+    cropName: row.crop_name || '',
+    weightKg: Number(row.weight_kg || 0),
+    pickupAddress: row.pickup_address || '',
+    deliveryAddress: row.delivery_address || '',
+    pickupLat: row.pickup_lat,
+    pickupLng: row.pickup_lng,
+    deliveryLat: row.delivery_lat,
+    deliveryLng: row.delivery_lng,
+    assignedAt: row.assigned_at,
+    startedAt: row.started_at,
+    deliveredAt: row.delivered_at,
+  }
 }
 
-export function getDrivers() {
-  return JSON.parse(localStorage.getItem(DRIVERS_KEY) || '[]')
+export async function getTransportRequests() {
+  const res = await apiRequest('/api/v1/logistics/requests')
+  return (res.data || []).map(normalizeRequest)
 }
 
-export function createDriver(data) {
-  const drivers = getDrivers()
-  const driver = { id: Date.now() + Math.random(), ...data, isAvailable: true }
-  localStorage.setItem(DRIVERS_KEY, JSON.stringify([...drivers, driver]))
-  return driver
+export async function createTransportRequest(data) {
+  const payload = {
+    cropName: data.cropName || data.description || 'Qishloq xo‘jaligi mahsuloti',
+    weightKg: Number(data.weightKg),
+    pickupAddress: data.pickupAddress,
+    deliveryAddress: data.deliveryAddress,
+    ...(data.pickupLat != null ? { pickupLat: Number(data.pickupLat) } : {}),
+    ...(data.pickupLng != null ? { pickupLng: Number(data.pickupLng) } : {}),
+    ...(data.deliveryLat != null ? { deliveryLat: Number(data.deliveryLat) } : {}),
+    ...(data.deliveryLng != null ? { deliveryLng: Number(data.deliveryLng) } : {}),
+    ...(data.description ? { description: data.description } : {}),
+  }
+  const res = await apiRequest('/api/v1/logistics/requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+  return normalizeRequest(res.data)
 }
 
-export function getDeliveries() {
-  return JSON.parse(localStorage.getItem(DELIVERIES_KEY) || '[]')
+export async function getDrivers() {
+  const res = await apiRequest('/api/v1/logistics/drivers')
+  return (res.data || []).map(normalizeDriver)
 }
 
-export function updateDeliveryProgress(id, { lat, lng, progress, status }) {
-  const deliveries = getDeliveries()
-  const idx = deliveries.findIndex(d => d.id === id)
-  if (idx === -1) return null
-  const upd = { ...deliveries[idx] }
-  if (lat !== undefined) upd.currentLat = lat
-  if (lng !== undefined) upd.currentLng = lng
-  if (progress !== undefined) upd.progress = progress
-  if (status !== undefined) upd.status = status
-  deliveries[idx] = upd
-  localStorage.setItem(DELIVERIES_KEY, JSON.stringify(deliveries))
-  return upd
+export async function registerDriver(data) {
+  const res = await apiRequest('/api/v1/logistics/drivers', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: data.name,
+      phone: data.phone,
+      vehicleType: data.vehicleType,
+      vehiclePlate: data.vehiclePlate,
+      maxWeightKg: Number(data.maxWeightKg),
+      currentLat: data.currentLat ?? 41.3112,
+      currentLng: data.currentLng ?? 69.2797,
+    }),
+  })
+  return normalizeDriver(res.data)
+}
+
+export async function getDeliveries() {
+  const res = await apiRequest('/api/v1/logistics/deliveries')
+  return (res.data || []).map(normalizeDelivery)
+}
+
+export async function assignDelivery({ requestId, driverId }) {
+  const res = await apiRequest('/api/v1/logistics/deliveries', {
+    method: 'POST',
+    body: JSON.stringify({ requestId, driverId }),
+  })
+  return res.data
+}
+
+export async function updateDeliveryProgress(deliveryId, payload) {
+  const res = await apiRequest(`/api/v1/logistics/deliveries/${deliveryId}/progress`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+  return res.data
+}
+
+export function subscribeDeliverySocket(deliveryId, onUpdate) {
+  const ws = new WebSocket(buildWsUrl(`/ws/delivery/${deliveryId}`))
+  ws.onmessage = (event) => {
+    try {
+      const msg = JSON.parse(event.data)
+      if (msg.type === 'delivery_update') onUpdate(msg)
+    } catch {
+      // ignore invalid message
+    }
+  }
+  return () => ws.close()
 }
 
 export function calculateDistance(lat1, lng1, lat2, lng2) {
   const R = 6371
-  const dlat = (lat2 - lat1) * Math.PI / 180
-  const dlng = (lng2 - lng1) * Math.PI / 180
-  const a = Math.sin(dlat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dlng / 2) ** 2
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+  const dlat = ((lat2 - lat1) * Math.PI) / 180
+  const dlng = ((lng2 - lng1) * Math.PI) / 180
+  const a =
+    Math.sin(dlat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dlng / 2) ** 2
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10
 }
 
 export function calculatePrice(distanceKm, weightKg) {
-  return Math.round(distanceKm * 0.5 + weightKg * 0.05 * 100) / 100
+  return Math.round((15000 + distanceKm * 1800 + weightKg * 120) / 100) * 100
 }
