@@ -1,6 +1,5 @@
 import cors from 'cors'
 import express from 'express'
-import helmet from 'helmet'
 import { env } from './config/env.js'
 import { errorHandler, NotFoundError } from './core/errors.js'
 import {
@@ -18,6 +17,10 @@ import { marketplaceRouter } from './modules/marketplace/marketplace.routes.js'
 import { notificationsRouter } from './modules/notifications/notifications.routes.js'
 import { paymentsRouter } from './modules/payments/payments.routes.js'
 import { usersRouter } from './modules/users/users.routes.js'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+const helmet = require('helmet')
 
 export function createApp() {
   const app = express()
